@@ -14,6 +14,7 @@ from custom_components.reolink_manager.vod_archive import (
     ArchiveRootError,
     VodArchiver,
     _is_still_recording,
+    _download_source,
     _existing_files,
     _prepare_root,
     _prune_archive,
@@ -202,6 +203,15 @@ def test_prepare_root_never_recreates_a_missing_mount_point(tmp_path: Path) -> N
     assert not (tmp_path / "usb").exists()
 
 
+def test_download_source_strips_the_baichuan_mount_prefix() -> None:
+    name = "/mnt/sda/Mp4Record/2026-12-04/RecM0A_20261204_072058_072125_0_6D288800000000_E48761.mp4"
+    assert _download_source(name) == "Mp4Record/2026-12-04/RecM0A_20261204_072058_072125_0_6D288800000000_E48761.mp4"
+
+
+def test_download_source_keeps_a_relative_http_search_name() -> None:
+    assert _download_source("Mp4Record/2026-09-01/RecM01_x.mp4") == "Mp4Record/2026-09-01/RecM01_x.mp4"
+
+
 # --- sync -------------------------------------------------------------------
 
 
@@ -361,6 +371,22 @@ async def test_sync_downloads_new_recording_atomically(tmp_path: Path) -> None:
     assert target.read_bytes() == b"video-bytes"
     assert not target.with_name(target.name + ".part").exists()
     api._download.close.assert_called_once()
+
+
+async def test_baichuan_listed_recording_is_downloaded_by_its_relative_name(tmp_path: Path) -> None:
+    _prepare_root(tmp_path)
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    vod = _vod_file(
+        now - timedelta(hours=2),
+        now - timedelta(hours=1, minutes=59),
+        name="/mnt/sda/Mp4Record/2026-12-04/RecM0A_x.mp4",
+    )
+    api = _api([vod])
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=7, stream="main")
+
+    await archiver._async_sync_channel(0, now - timedelta(days=1), now)
+
+    assert api.download_vod.await_args.args[0] == "Mp4Record/2026-12-04/RecM0A_x.mp4"
 
 
 async def test_sync_skips_already_archived_recording(tmp_path: Path) -> None:

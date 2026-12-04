@@ -35,6 +35,8 @@ from .const import ARCHIVE_MARKER_FILENAME
 _LOGGER = logging.getLogger(__name__)
 
 DATE_DIR_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Storage mount prefix of an absolute recording path, e.g. "/mnt/sda/".
+MOUNT_PREFIX_PATTERN = re.compile(r"/mnt/[^/]+/")
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 BYTES_PER_GIB = 1024**3
 
@@ -204,6 +206,21 @@ def _target_path(root: Path, camera_dir: str, vod_file: Any) -> Path:
     start = vod_file.start_time
     name = f"{start:%H%M%S}-{vod_file.end_time:%H%M%S}_{_trigger_slug(vod_file)}.mp4"
     return root / camera_dir / f"{start:%Y-%m-%d}" / name
+
+
+def _download_source(file_name: str) -> str:
+    """Return the name the camera's HTTP Download command accepts for a recording.
+
+    Since reolink_aio 0.23 (Home Assistant 2026.12) the recording list comes
+    from the Baichuan protocol, which names files by their absolute path on
+    the camera's storage ("/mnt/sda/Mp4Record/2026-12-04/RecM0A_....mp4").
+    The HTTP Download command only knows the path relative to that storage
+    ("Mp4Record/2026-12-04/RecM0A_....mp4", what the HTTP Search returned)
+    and answers 404 to the absolute one, so strip the mount prefix.
+    """
+    if match := MOUNT_PREFIX_PATTERN.match(file_name):
+        return file_name[match.end():]
+    return file_name
 
 
 def _is_still_recording(end_time: datetime, now: datetime) -> bool:
@@ -460,7 +477,7 @@ class VodArchiver:
         try:
             async with asyncio.timeout(DOWNLOAD_START_TIMEOUT_SECONDS):
                 download = await self._api.download_vod(
-                    vod_file.file_name,
+                    _download_source(vod_file.file_name),
                     start_time=vod_file.start_time_id,
                     end_time=vod_file.end_time_id,
                     channel=channel,
