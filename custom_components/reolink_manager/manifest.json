@@ -15,5 +15,5 @@
   "loggers": [
     "custom_components.reolink_manager"
   ],
-  "version": "0.2.0"
+  "version": "0.2.1"
 }
