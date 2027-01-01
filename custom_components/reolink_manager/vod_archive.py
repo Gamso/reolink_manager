@@ -18,6 +18,7 @@ never deletes anything from the camera itself.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -472,7 +473,13 @@ class VodArchiver:
         the rest of the pass, and it will be retried on the next one.
         """
         part = target.with_name(target.name + PART_SUFFIX)
-        await self._hass.async_add_executor_job(_make_parent, self._root, target)
+        try:
+            await self._hass.async_add_executor_job(_make_parent, self._root, target)
+        except ArchiveRootError:
+            raise
+        except OSError:
+            _LOGGER.exception("Could not create the folder of %s", target)
+            return False
 
         try:
             async with asyncio.timeout(DOWNLOAD_START_TIMEOUT_SECONDS):
@@ -506,7 +513,12 @@ class VodArchiver:
             await self._hass.async_add_executor_job(_unlink_quietly, part)
             return False
 
-        await self._hass.async_add_executor_job(part.replace, target)
+        try:
+            await self._hass.async_add_executor_job(part.replace, target)
+        except OSError:
+            _LOGGER.exception("Could not rename %s to its final name", part)
+            await self._hass.async_add_executor_job(_unlink_quietly, part)
+            return False
         _LOGGER.debug("Archived %s (%d bytes)", target, written)
         return True
 
@@ -577,5 +589,6 @@ def _open_for_write(path: Path):
 
 
 def _unlink_quietly(path: Path) -> None:
-    """Blocking; run in an executor."""
-    path.unlink(missing_ok=True)
+    """Best-effort clean-up, never raises OSError. Blocking; run in an executor."""
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
