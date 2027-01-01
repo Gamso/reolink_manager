@@ -494,6 +494,35 @@ async def test_truncated_download_is_discarded(tmp_path: Path) -> None:
     assert not target.with_name(target.name + ".part").exists()
 
 
+async def test_disk_error_on_one_recording_does_not_abort_the_pass(tmp_path: Path, monkeypatch) -> None:
+    """Failing to create a folder, or to rename the finished download, costs
+    that recording only: the others are still archived."""
+    _prepare_root(tmp_path)
+    now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+    vods = [_vod_file(now - timedelta(days=d, minutes=1), now - timedelta(days=d)) for d in (2, 1)]
+    vods.append(_vod_file(now - timedelta(hours=2), now - timedelta(hours=1)))
+    real_replace, real_mkdir = Path.replace, Path.mkdir
+
+    def _replace(self, target):
+        if "2026-09-02" in str(self):
+            raise OSError("I/O error")
+        return real_replace(self, target)
+
+    def _mkdir(self, *args, **kwargs):
+        if self.name == "2026-09-01":
+            raise PermissionError("denied")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "replace", _replace)
+    monkeypatch.setattr(Path, "mkdir", _mkdir)
+    archiver = VodArchiver(_hass(), _api(vods), root=tmp_path, retention_days=7, stream="main")
+
+    stats = await archiver._async_sync_channel(0, now - timedelta(days=3), now)
+
+    assert (stats.failed, stats.downloaded) == (2, 1)
+    assert [path.parent.name for path in tmp_path.rglob("*.mp4*")] == ["2026-09-03"]
+
+
 async def test_listing_failure_does_not_abort_the_pass(tmp_path: Path) -> None:
     _prepare_root(tmp_path)
     now = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)
