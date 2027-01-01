@@ -3,6 +3,11 @@ from __future__ import annotations
 
 DOMAIN = "reolink_manager"
 
+# Domain of the official integration entities are attached to, so they show up
+# on the same HA device as the camera's own entities instead of spawning a
+# duplicate device.
+REOLINK_DOMAIN = "reolink"
+
 CONF_REOLINK_ENTRY_ID = "reolink_entry_id"
 
 # Recording-schedule trigger keys as returned by the camera's GetRecV20/SetRecV20
@@ -66,6 +71,17 @@ CONF_TRIGGER_SETTLE_SECONDS = "trigger_settle_seconds"
 DEFAULT_TRIGGER_SETTLE_SECONDS = 60
 
 SERVICE_SYNC_RECORDINGS = "sync_recordings"
+
+# --- Archive problems -------------------------------------------------------
+# What kept the last archive pass from going to its end. Those in
+# ARCHIVE_ISSUES need the user, so they are also raised as repair issues, with
+# the value as translation key. An unreachable camera is not one of them: the
+# official Reolink integration already shows it.
+PROBLEM_DISK_UNAVAILABLE = "archive_unavailable"
+PROBLEM_DISK_FULL = "archive_not_writable"
+PROBLEM_NO_HTTP = "camera_without_http"
+PROBLEM_CAMERA_UNREACHABLE = "camera_unreachable"
+ARCHIVE_ISSUES = (PROBLEM_DISK_UNAVAILABLE, PROBLEM_DISK_FULL, PROBLEM_NO_HTTP)
 
 
 # Dispatched (formatted with the entry id) when the official Reolink entry stops

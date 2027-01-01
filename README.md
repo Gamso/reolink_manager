@@ -117,6 +117,24 @@ logger:
     custom_components.reolink_manager: debug
 ```
 
+### Keeping an eye on it
+
+With an archive folder set, the camera's device page gets three diagnostic
+sensors:
+
+| Sensor | Meaning |
+| -- | -- |
+| Last complete archive pass | When a pass last went to its end, with the camera and the disk available throughout. If it gets older than your interval, something is wrong. |
+| Recordings not archived | How many recordings failed to download and are still to be retried. |
+| Archive size | Space used by the archived recordings. |
+
+They keep their last value when the camera or the disk goes away, and across
+restarts (if Home Assistant starts while the camera is offline, they are
+unavailable until the Reolink integration connects to it). Three problems that
+need you also show up under **Settings > System > Repairs**, and go away by
+themselves once solved: the archive folder is unavailable (disk not
+mounted...), the disk is full or read-only, or the camera has no HTTP access.
+
 ### Syncing right after a detection
 
 The periodic interval alone means a new recording can sit unarchived for up to

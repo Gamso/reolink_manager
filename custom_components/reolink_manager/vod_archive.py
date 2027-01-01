@@ -23,6 +23,7 @@ import errno
 import logging
 import os
 import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -32,10 +33,16 @@ from typing import Any
 import aiohttp
 from reolink_aio.exceptions import CredentialsInvalidError, LoginError, ReolinkConnectionError
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.util import dt as dt_util, slugify
 
-from .const import ARCHIVE_MARKER_FILENAME
+from .const import (
+    ARCHIVE_MARKER_FILENAME,
+    PROBLEM_CAMERA_UNREACHABLE,
+    PROBLEM_DISK_FULL,
+    PROBLEM_DISK_UNAVAILABLE,
+    PROBLEM_NO_HTTP,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -138,6 +145,29 @@ def _prepare_root(root: Path) -> None:
     marker.write_text(MARKER_CONTENT, encoding="utf-8")
 
 
+def _iter_day_dirs(root: Path) -> Iterator[tuple[date, Path]]:
+    """Yield the `<camera>/<YYYY-MM-DD>/` folders of the archive. Blocking."""
+    for camera_dir in root.iterdir():
+        if not camera_dir.is_dir():
+            continue
+        for date_dir in camera_dir.iterdir():
+            if not date_dir.is_dir() or not DATE_DIR_PATTERN.fullmatch(date_dir.name):
+                continue
+            try:
+                yield date.fromisoformat(date_dir.name), date_dir
+            except ValueError:
+                continue
+
+
+def _archive_size(root: Path) -> int:
+    """Return the bytes used by archived recordings. Blocking; run in an executor."""
+    size = 0
+    for _, date_dir in _iter_day_dirs(root):
+        with os.scandir(date_dir) as entries:
+            size += sum(entry.stat().st_size for entry in entries if entry.name.endswith(".mp4") and entry.is_file())
+    return size
+
+
 def _prune_archive(root: Path, cutoff: date) -> int:
     """Delete archived recordings from before *cutoff*. Blocking; run in an executor.
 
@@ -168,32 +198,23 @@ def _prune_archive(root: Path, cutoff: date) -> int:
         return 0
 
     removed = 0
-    for camera_dir in root.iterdir():
-        if not camera_dir.is_dir():
+    for dir_date, date_dir in _iter_day_dirs(root):
+        if dir_date >= cutoff:
             continue
-        for date_dir in camera_dir.iterdir():
-            if not date_dir.is_dir() or not DATE_DIR_PATTERN.fullmatch(date_dir.name):
-                continue
-            try:
-                dir_date = date.fromisoformat(date_dir.name)
-            except ValueError:
-                continue
-            if dir_date >= cutoff:
-                continue
 
-            for entry in date_dir.iterdir():
-                if not entry.is_file():
-                    continue
-                if entry.suffix != ".mp4" and not entry.name.endswith(PART_SUFFIX):
-                    continue
-                entry.unlink()
-                removed += 1
+        for entry in date_dir.iterdir():
+            if not entry.is_file():
+                continue
+            if entry.suffix != ".mp4" and not entry.name.endswith(PART_SUFFIX):
+                continue
+            entry.unlink()
+            removed += 1
 
-            try:
-                date_dir.rmdir()
-            except OSError:
-                # Still holds files we don't manage; leave the directory alone.
-                pass
+        try:
+            date_dir.rmdir()
+        except OSError:
+            # Still holds files we don't manage; leave the directory alone.
+            pass
 
     return removed
 
@@ -285,11 +306,27 @@ class _SyncStats:
     downloaded: int = 0
     failed: int = 0
     already_archived: int = 0
+    unlisted_days: int = 0
 
     def add(self, other: _SyncStats) -> None:
         self.downloaded += other.downloaded
         self.failed += other.failed
         self.already_archived += other.already_archived
+        self.unlisted_days += other.unlisted_days
+
+
+@dataclass
+class ArchiveStatus:
+    """How the archive is doing, as of the last pass."""
+
+    # End of the last pass that reached the camera and the disk throughout.
+    last_complete_pass: datetime | None = None
+    # Recordings that could not be archived and are still to be retried.
+    failed_recordings: int | None = None
+    size_bytes: int | None = None
+    # One of the PROBLEM_* constants, and what exactly was reported.
+    problem: str | None = None
+    problem_detail: str = ""
 
 
 class VodArchiver:
@@ -310,7 +347,13 @@ class VodArchiver:
         self._retention_days = retention_days
         # Why the pass in progress is being cut short, if it is.
         self._stop_reason: str | None = None
+        self._stop_problem: str | None = None
         self._unreachable_errors = 0
+        self.status = ArchiveStatus()
+        self._listeners: list[CALLBACK_TYPE] = []
+        self._size: int | None = None
+        # Recordings that failed, by day folder and times, until archived.
+        self._failed: set[tuple[Path, str]] = set()
         self._no_http_warned = False
         self._stream = stream
         self._running = False
@@ -320,6 +363,31 @@ class VodArchiver:
     def running(self) -> bool:
         """Return True while an archive pass is in progress."""
         return self._running
+
+    @callback
+    def async_add_listener(self, listener: CALLBACK_TYPE) -> Callable[[], None]:
+        """Call *listener* after every pass; returns a function to stop that."""
+        self._listeners.append(listener)
+
+        @callback
+        def _remove() -> None:
+            self._listeners.remove(listener)
+
+        return _remove
+
+    @callback
+    def _async_finish_pass(self, problem: str | None, detail: str = "", *, complete: bool = False) -> None:
+        """Publish the outcome of a pass."""
+        previous = self.status
+        self.status = ArchiveStatus(
+            last_complete_pass=dt_util.utcnow() if complete else previous.last_complete_pass,
+            failed_recordings=len(self._failed),
+            size_bytes=self._size if self._size is not None else previous.size_bytes,
+            problem=problem,
+            problem_detail=detail,
+        )
+        for listener in list(self._listeners):
+            listener()
 
     def queue_recent_sync(self) -> None:
         """Run a `recent_only` pass right after the one in progress.
@@ -376,10 +444,12 @@ class VodArchiver:
         """Log a failure, and decide whether going on with the pass makes sense."""
         if isinstance(err, OSError) and err.errno in DISK_FULL_ERRNOS:
             self._stop_reason = f"cannot write to {self._root}: {err.strerror}"
+            self._stop_problem = PROBLEM_DISK_FULL
         elif isinstance(err, UNREACHABLE_ERRORS):
             self._unreachable_errors += 1
             if self._unreachable_errors >= MAX_UNREACHABLE_ERRORS:
                 self._stop_reason = f"the camera cannot be reached ({err!r})"
+                self._stop_problem = PROBLEM_CAMERA_UNREACHABLE
         else:
             # Unexpected, so worth a stack trace.
             self._unreachable_errors = 0
@@ -390,6 +460,7 @@ class VodArchiver:
     async def _async_sync(self, recent_only: bool) -> None:
         self._unreachable_errors = 0
         self._stop_reason = None
+        self._stop_problem = None
         try:
             await self._hass.async_add_executor_job(_prepare_root, self._root)
         except OSError as err:
@@ -406,6 +477,7 @@ class VodArchiver:
                 self._root,
                 err,
             )
+            self._async_finish_pass(PROBLEM_DISK_UNAVAILABLE, str(err))
             return
 
         now = dt_util.now()
@@ -420,6 +492,24 @@ class VodArchiver:
             self._root,
         )
 
+        # Pruning comes first, so that on a full disk it makes room for the
+        # recordings this very pass is about to download.
+        cutoff = (now - timedelta(days=self._retention_days)).date()
+        removed = 0
+        try:
+            if not recent_only:
+                removed = await self._hass.async_add_executor_job(_prune_archive, self._root, cutoff)
+            if not recent_only or self._size is None:
+                self._size = await self._hass.async_add_executor_job(_archive_size, self._root)
+        except OSError as err:
+            _LOGGER.error("Could not prune or measure the archive in %s: %s", self._root, err)
+
+        # A full pass looks at every recording again, so it starts a new list
+        # of failures; if it is cut short, the old ones are still to be retried.
+        earlier_failures = self._failed
+        if not recent_only:
+            self._failed = set()
+
         stats = _SyncStats()
         try:
             for channel in self._channels_to_sync():
@@ -430,6 +520,8 @@ class VodArchiver:
             # The archive vanished mid-pass (disk unmounted, marker deleted):
             # stop instead of recreating it somewhere it does not belong.
             _LOGGER.error("Aborting archive pass for %s: %s", self._root, err)
+            self._failed |= earlier_failures
+            self._async_finish_pass(PROBLEM_DISK_UNAVAILABLE, str(err))
             return
 
         if self._stop_reason:
@@ -437,12 +529,7 @@ class VodArchiver:
                 "Archive pass cut short, %s. Whatever is missing is retried on the next pass",
                 self._stop_reason,
             )
-
-        # Also after a pass cut short: on a full disk, pruning is what makes room.
-        cutoff = (now - timedelta(days=self._retention_days)).date()
-        removed = 0
-        if not recent_only:
-            removed = await self._hass.async_add_executor_job(_prune_archive, self._root, cutoff)
+            self._failed |= earlier_failures
 
         # An uneventful pass (nothing new, nothing pruned) is the normal case
         # every few hours, so it stays at debug; anything that actually changed
@@ -464,10 +551,20 @@ class VodArchiver:
         else:
             _LOGGER.debug(summary, *args)
 
+        problem, detail = self._stop_problem, self._stop_reason or ""
+        if self._no_http_warned:
+            problem = PROBLEM_NO_HTTP
+        elif problem is None and recent_only and not stats.downloaded and self.status.problem == PROBLEM_DISK_FULL:
+            # Nothing was written, so nothing says the disk is fine again.
+            problem, detail = self.status.problem, self.status.problem_detail
+        self._async_finish_pass(problem, detail, complete=problem is None and not stats.unlisted_days)
+
     async def _async_list_vod_files(
-        self, channel: int, start: datetime, end: datetime, camera_name: str
+        self, channel: int, start: datetime, end: datetime, camera_name: str, stats: _SyncStats | None = None
     ) -> list[Any]:
         """List every recording in [start, end], one calendar day at a time.
+
+        Days that could not be listed are counted in *stats*.
 
         The camera's Search command silently caps how many entries it returns
         per call - there's no truncation flag to detect, it just drops the
@@ -486,6 +583,8 @@ class VodArchiver:
                     channel, day_start, day_end, stream=self._stream
                 )
             except Exception as err:  # pylint: disable=broad-exception-caught
+                if stats is not None:
+                    stats.unlisted_days += 1
                 self._register_failure(
                     err,
                     "Could not list recordings for %s (channel %s) on %s",
@@ -525,7 +624,7 @@ class VodArchiver:
         camera_dir = self._camera_dir(channel)
         stats = _SyncStats()
 
-        vod_files = await self._async_list_vod_files(channel, start, now, camera_name)
+        vod_files = await self._async_list_vod_files(channel, start, now, camera_name, stats)
         if self._stop_reason:
             return stats
 
@@ -579,10 +678,13 @@ class VodArchiver:
         )
 
         for target, vod_file in ordered:
+            identity = (target.parent, _recording_id(target.name))
             if await self._async_download(channel, vod_file, target):
                 stats.downloaded += 1
+                self._failed.discard(identity)
             else:
                 stats.failed += 1
+                self._failed.add(identity)
             if self._stop_reason:
                 break
         return stats
@@ -647,6 +749,8 @@ class VodArchiver:
             self._register_failure(err, "Could not rename %s to its final name", part)
             await self._hass.async_add_executor_job(_unlink_quietly, part)
             return False
+        if self._size is not None:
+            self._size += written
         _LOGGER.debug("Archived %s (%d bytes)", target, written)
         return True
 

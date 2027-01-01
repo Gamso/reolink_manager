@@ -40,7 +40,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import Platform
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
@@ -51,6 +51,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     ARCHIVE_INITIAL_DELAY_SECONDS,
+    ARCHIVE_ISSUES,
     CONF_ARCHIVE_INTERVAL_HOURS,
     CONF_ARCHIVE_PATH,
     CONF_ARCHIVE_RETENTION_DAYS,
@@ -70,7 +71,7 @@ from .data import ReolinkManagerConfigEntry, ReolinkManagerData
 from .vod_archive import VodArchiver
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.SWITCH]
+PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
 
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 
@@ -213,6 +214,29 @@ def _track_reolink_entry(hass: HomeAssistant, entry: ReolinkManagerConfigEntry) 
     )
 
 
+@callback
+def _async_update_issues(hass: HomeAssistant, entry: ConfigEntry, archiver: VodArchiver | None) -> None:
+    """Raise the repair issue of the archive's current problem, and clear the others."""
+    for problem in ARCHIVE_ISSUES:
+        issue_id = f"{problem}_{entry.entry_id}"
+        if archiver is None or archiver.status.problem != problem:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+            continue
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=problem,
+            translation_placeholders={
+                "name": entry.title,
+                "path": entry.options.get(CONF_ARCHIVE_PATH, ""),
+                "error": archiver.status.problem_detail,
+            },
+        )
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the integration's services, once per Home Assistant instance."""
 
@@ -334,6 +358,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ReolinkManagerConfigEntr
             """Like _start_sync, but only for today's recordings (detection trigger)."""
             _launch(recent_only=True)
 
+        entry.async_on_unload(
+            archiver.async_add_listener(lambda: _async_update_issues(hass, entry, archiver))
+        )
         data.start_sync = _start_sync
         data.start_recent_sync = _start_recent_sync
 
@@ -396,6 +423,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ReolinkManagerConfigEnt
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
+        # Found again by the next pass if still there.
+        _async_update_issues(hass, entry, None)
         _LOGGER.info("Unloaded Reolink Manager entry %s", entry.entry_id)
     return unload_ok
 
