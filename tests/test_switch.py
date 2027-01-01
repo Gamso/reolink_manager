@@ -185,6 +185,54 @@ async def test_nothing_is_written_when_the_schedule_cannot_be_read() -> None:
     api.send_setting.assert_not_called()
 
 
+CUSTOM = "000000001111111111110000" * 7  # 08:00-20:00 every day
+
+
+async def test_custom_schedule_comes_back_when_turned_on_again() -> None:
+    api = _api_with_table(0, {"MD": CUSTOM})
+    api.send_setting = _refreshing_send_setting(api)
+    switch = _make_switch(api, 0, "MD")
+
+    await switch.async_turn_off()
+    assert _schedule_table(api, 0) == {"MD": "0" * 168}
+
+    await switch.async_turn_on()
+    assert _schedule_table(api, 0) == {"MD": CUSTOM}
+
+
+async def test_full_week_replaces_an_older_custom_schedule() -> None:
+    """Set to a full week in the app since: that is what comes back."""
+    api = _api_with_table(0, {"MD": "1" * 168})
+    api.send_setting = _refreshing_send_setting(api)
+    switch = _make_switch(api, 0, "MD")
+    switch._custom_schedule = CUSTOM
+
+    await switch.async_turn_off()
+    await switch.async_turn_on()
+
+    assert _schedule_table(api, 0) == {"MD": "1" * 168}
+
+
+async def test_turning_on_an_active_custom_schedule_keeps_it() -> None:
+    """A scene or automation calling turn_on must not flatten the schedule."""
+    api = _api_with_table(0, {"MD": CUSTOM})
+
+    await _make_switch(api, 0, "MD").async_turn_on()
+
+    api.send_setting.assert_not_called()
+
+
+async def test_failed_turn_off_does_not_remember_the_schedule() -> None:
+    api = _api_with_table(0, {"MD": CUSTOM})
+    api.send_setting = AsyncMock(side_effect=OSError("camera unreachable"))
+    switch = _make_switch(api, 0, "MD")
+
+    with pytest.raises(HomeAssistantError):
+        await switch.async_turn_off()
+
+    assert switch._custom_schedule is None
+
+
 def test_legacy_single_bitstring_table_yields_no_trigger() -> None:
     api = MagicMock()
     api._recording_settings = {0: {"schedule": {"enable": 1, "table": "1" * 168}}}

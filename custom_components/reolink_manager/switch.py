@@ -16,10 +16,10 @@ saveDay, postRec...) is resent - and `send_setting()` re-reads `GetRecV20`
 into the cache once the camera has accepted it. A failed write therefore
 leaves the cache, and `is_on`, reflecting the camera.
 
-Turning a switch on/off always writes a full week of 1s or 0s for that trigger,
-never a partial schedule: that's the on/off control the user actually wants,
-and mixed schedules set from the Reolink app collapse to "on" (`is_on` is True
-if any hour is set) so a partial schedule doesn't look falsely off.
+A custom schedule set from the Reolink app (only some hours of the week) counts
+as "on": `is_on` is True if any hour is set, so it doesn't look falsely off.
+Turning the switch off clears the whole week but remembers such a schedule, and
+turning it on again puts it back. Without one, on means the full week.
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
@@ -55,6 +56,8 @@ REOLINK_DOMAIN = "reolink"
 # GetRecV20 for it on firmware that supports it.
 UPDATE_CMD = "GetRec"
 
+ATTR_CUSTOM_SCHEDULE = "custom_schedule"
+
 
 def _schedule_table(api: Any, channel: int) -> dict[str, str]:
     """Return the cached per-trigger schedule table for a channel, if any.
@@ -65,6 +68,11 @@ def _schedule_table(api: Any, channel: int) -> dict[str, str]:
     params = api._recording_settings.get(channel, {})  # pylint: disable=protected-access
     table = params.get("schedule", {}).get("table")
     return table if isinstance(table, dict) else {}
+
+
+def _is_custom(bits: Any) -> bool:
+    """Return True for a schedule that records some hours of the week, not all."""
+    return isinstance(bits, str) and set(bits) == {"0", "1"}
 
 
 def _device_identifier(host: Any, api: Any, channel: int) -> str:
@@ -162,8 +170,8 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
-    """Toggle one recording-schedule trigger type on/off for a whole week.
+class ReolinkScheduleSwitch(CoordinatorEntity, RestoreEntity, SwitchEntity):
+    """Toggle one recording-schedule trigger type on/off.
 
     State comes from reolink_aio's GetRecV20 cache, refreshed by the official
     integration's device coordinator - but that coordinator only sends the
@@ -183,6 +191,8 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
         self._api = data.api
         self._channel = channel
         self._trigger_key = trigger_key
+        # The custom schedule to put back when turned on again, if there was one.
+        self._custom_schedule: str | None = None
         self._availability_signal = SIGNAL_REOLINK_AVAILABILITY.format(entry.entry_id)
 
         if trigger_key in TRIGGER_TRANSLATION_KEYS:
@@ -197,6 +207,10 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (extra := await self.async_get_last_extra_data()) is not None:
+            saved = extra.as_dict().get(ATTR_CUSTOM_SCHEDULE)
+            if _is_custom(saved):
+                self._custom_schedule = saved
         self._data.host.async_register_update_cmd(UPDATE_CMD, self._channel)
         self.async_on_remove(
             async_dispatcher_connect(
@@ -209,6 +223,11 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
     async def async_will_remove_from_hass(self) -> None:
         self._data.host.async_unregister_update_cmd(UPDATE_CMD, self._channel)
         await super().async_will_remove_from_hass()
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """Keep the remembered schedule across reloads and restarts."""
+        return RestoredExtraData({ATTR_CUSTOM_SCHEDULE: self._custom_schedule})
 
     @property
     def available(self) -> bool:
@@ -239,8 +258,18 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
             await self._async_write_schedule(enabled)
         self.async_write_ha_state()
 
+    def _wanted_schedule(self, current: str, enabled: bool) -> str:
+        """Return the week to write for this trigger, which now has *current*."""
+        if not enabled:
+            return "0" * len(current)
+        if "1" in current:
+            return current  # already on; don't flatten a custom schedule
+        if self._custom_schedule is not None and len(self._custom_schedule) == len(current):
+            return self._custom_schedule
+        return "1" * len(current)
+
     async def _async_write_schedule(self, enabled: bool) -> None:
-        """Send the channel's schedule with this trigger all on or all off."""
+        """Send the channel's schedule with this trigger turned on or off."""
         # The cache is only as fresh as the official integration's last poll.
         # The whole table is sent, so anything changed in the Reolink app since
         # then would be reverted: read it again first.
@@ -260,8 +289,12 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
 
         # A copy: the cached table belongs to reolink_aio (and so to the
         # official integration) and must only change once the camera agreed.
+        current = table[self._trigger_key]
+        wanted = self._wanted_schedule(current, enabled)
+        if wanted == current:
+            return
         new_table = dict(table)
-        new_table[self._trigger_key] = ("1" if enabled else "0") * len(table[self._trigger_key])
+        new_table[self._trigger_key] = wanted
 
         # Only the schedule: the global recording flags (`scheduleEnable`,
         # `enable`) belong to the official integration's switch.record and
@@ -282,3 +315,6 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
             raise HomeAssistantError(
                 f"Could not update the recording schedule of {self._api.camera_name(self._channel)}: {err}"
             ) from err
+        if not enabled:
+            # A full week forgets an older custom schedule: it was replaced.
+            self._custom_schedule = current if _is_custom(current) else None
