@@ -229,6 +229,17 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
         await self._async_set(False)
 
     async def _async_set(self, enabled: bool) -> None:
+        # Every trigger of a channel shares one table, which is sent whole: two
+        # switches changed together (scene, group, area) would otherwise both
+        # start from the same cached table, and the second write would undo the
+        # first. send_setting() refreshes the cache before the lock is released,
+        # so the next switch builds on the table just written.
+        async with self._data.schedule_lock:
+            await self._async_write_schedule(enabled)
+        self.async_write_ha_state()
+
+    async def _async_write_schedule(self, enabled: bool) -> None:
+        """Send the channel's schedule with this trigger all on or all off."""
         table = _schedule_table(self._api, self._channel)
         if self._trigger_key not in table:
             raise HomeAssistantError(
@@ -259,4 +270,3 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
             raise HomeAssistantError(
                 f"Could not update the recording schedule of {self._api.camera_name(self._channel)}: {err}"
             ) from err
-        self.async_write_ha_state()
