@@ -46,9 +46,11 @@ manage" - picked once in its config flow. At setup it:
    (one character per hour, 7 days x 24h) and creates one switch per trigger
    key actually present for that camera/firmware (`MD`, `AI_PEOPLE`,
    `AI_VEHICLE`, `AI_ANIMAL`, `TIMING`, ...).
-4. Turning a switch on/off overwrites that trigger's entire weekly bitstring
-   with all-1s or all-0s and sends it back via `SetRecV20`/`SetRec` - a
-   blanket on/off, not a partial schedule edit. Only the schedule table is
+4. Turning a switch off clears that trigger's entire weekly bitstring and
+   sends it back via `SetRecV20`/`SetRec`. Turning it on puts back the custom
+   schedule it had before (say, 08:00-20:00 set in the Reolink app), which is
+   remembered across restarts, or a full week if it had none. Turning on a
+   trigger that is already on changes nothing. Only the schedule table is
    sent: the global recording switch (`switch.<camera>_record`) is left as it
    is, so turning one trigger on or off never re-enables recording overall.
    The schedule is read from the camera again just before, so a change made in

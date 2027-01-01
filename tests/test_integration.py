@@ -120,6 +120,26 @@ async def test_switches_changed_together_do_not_undo_each_other(
     assert hass.states.get(ANIMAL).state == "on"
 
 
+async def test_custom_schedule_survives_a_reload(
+    hass: HomeAssistant, manager_entry: MockConfigEntry, api: MagicMock
+) -> None:
+    custom = "000000001111111111110000" * 7
+    api._recording_settings[0]["schedule"]["table"]["MD"] = custom
+
+    async def _send(body):
+        api._recording_settings[0]["schedule"]["table"] = dict(body[0]["param"]["Rec"]["schedule"]["table"])
+
+    api.send_setting = AsyncMock(side_effect=_send)
+    await _setup(hass, manager_entry)
+    await hass.services.async_call("switch", "turn_off", {"entity_id": MOTION}, blocking=True)
+
+    await hass.config_entries.async_reload(manager_entry.entry_id)
+    await hass.async_block_till_done()
+    await hass.services.async_call("switch", "turn_on", {"entity_id": MOTION}, blocking=True)
+
+    assert api._recording_settings[0]["schedule"]["table"]["MD"] == custom
+
+
 # --- service ------------------------------------------------------------------
 
 
