@@ -660,6 +660,24 @@ async def test_stalled_download_times_out_and_frees_the_archiver(tmp_path: Path,
     assert archiver.running is False
 
 
+async def test_cancelled_download_leaves_no_part_file(tmp_path: Path) -> None:
+    now = datetime.now(timezone.utc)
+    api = _api([_vod_file(now - timedelta(hours=2), now - timedelta(hours=1, minutes=59))])
+    api._download.stream = _StallingStream()
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=7, stream="main")
+    task = asyncio.create_task(archiver.async_sync())
+    async with asyncio.timeout(5):
+        while not list(tmp_path.rglob("*.part")):
+            await asyncio.sleep(0)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not list(tmp_path.rglob("*.part"))
+    api._download.close.assert_called_once()
+
+
 async def test_whole_file_timeout_bounds_a_trickling_download(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(vod_archive, "DOWNLOAD_FILE_TIMEOUT_SECONDS", 0.1)
 
