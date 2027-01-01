@@ -51,6 +51,8 @@ manage" - picked once in its config flow. At setup it:
    blanket on/off, not a partial schedule edit. Only the schedule table is
    sent: the global recording switch (`switch.<camera>_record`) is left as it
    is, so turning one trigger on or off never re-enables recording overall.
+   The schedule is read from the camera again just before, so a change made in
+   the Reolink app a moment earlier is kept.
 
 Switches are attached to the *same* Home Assistant device as the camera's own
 Reolink entities (matching the official integration's device-identifier

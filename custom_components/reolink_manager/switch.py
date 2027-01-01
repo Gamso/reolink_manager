@@ -9,7 +9,8 @@ single `enable` flag. There's no clean API to build on, so this reads the
 cached dict directly and writes through the already-public `send_setting()`.
 
 The cached dict is shared with the official integration, so it is never
-mutated here: a change is sent as a fresh `{"schedule": {"channel", "table"}}`
+mutated here: the table is re-read from the camera, then a change is sent as a
+fresh `{"schedule": {"channel", "table"}}`
 body - nothing else of the cached `Rec` (enable, scheduleEnable, overwrite,
 saveDay, postRec...) is resent - and `send_setting()` re-reads `GetRecV20`
 into the cache once the camera has accepted it. A failed write therefore
@@ -240,6 +241,17 @@ class ReolinkScheduleSwitch(CoordinatorEntity, SwitchEntity):
 
     async def _async_write_schedule(self, enabled: bool) -> None:
         """Send the channel's schedule with this trigger all on or all off."""
+        # The cache is only as fresh as the official integration's last poll.
+        # The whole table is sent, so anything changed in the Reolink app since
+        # then would be reverted: read it again first.
+        try:
+            await self._api.get_state(cmd="GetRecV20", ch=self._channel)
+        except Exception as err:  # pylint: disable=broad-exception-caught
+            raise HomeAssistantError(
+                f"Could not read the recording schedule of {self._api.camera_name(self._channel)}, "
+                f"so it was left unchanged: {err}"
+            ) from err
+
         table = _schedule_table(self._api, self._channel)
         if self._trigger_key not in table:
             raise HomeAssistantError(

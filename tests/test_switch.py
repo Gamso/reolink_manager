@@ -20,6 +20,7 @@ def _api_with_table(channel: int, table: dict, *, api_version: int = 1) -> Magic
     }
     api.api_version = MagicMock(return_value=api_version)
     api.send_setting = AsyncMock()
+    api.get_state = AsyncMock()
     return api
 
 
@@ -155,6 +156,33 @@ async def test_failed_write_leaves_the_shared_cache_untouched() -> None:
     assert api._recording_settings[0]["schedule"]["table"]["AI_ANIMAL"] == "1" * 168
     assert switch.is_on is True
     switch.async_write_ha_state.assert_not_called()
+
+
+async def test_change_made_in_the_app_since_the_last_poll_is_kept() -> None:
+    """The whole table is sent: it must be built on what the camera has now,
+    not on the cache of the last poll."""
+    api = _api_with_table(0, {"AI_ANIMAL": "0" * 168, "MD": "1" * 168})
+
+    async def _read_camera(cmd, ch):
+        assert (cmd, ch) == ("GetRecV20", 0)
+        api._recording_settings[0]["schedule"]["table"] = {"AI_ANIMAL": "0" * 168, "MD": "01" * 84}
+
+    api.get_state = AsyncMock(side_effect=_read_camera)
+
+    await _make_switch(api, 0, "AI_ANIMAL").async_turn_on()
+
+    table = api.send_setting.call_args[0][0][0]["param"]["Rec"]["schedule"]["table"]
+    assert table == {"AI_ANIMAL": "1" * 168, "MD": "01" * 84}
+
+
+async def test_nothing_is_written_when_the_schedule_cannot_be_read() -> None:
+    api = _api_with_table(0, {"AI_ANIMAL": "0" * 168})
+    api.get_state = AsyncMock(side_effect=OSError("camera unreachable"))
+
+    with pytest.raises(HomeAssistantError, match="left unchanged"):
+        await _make_switch(api, 0, "AI_ANIMAL").async_turn_on()
+
+    api.send_setting.assert_not_called()
 
 
 def test_legacy_single_bitstring_table_yields_no_trigger() -> None:
