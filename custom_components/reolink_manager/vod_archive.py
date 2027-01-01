@@ -403,12 +403,26 @@ class VodArchiver:
             )
         return all_files
 
+    def _camera_dir(self, channel: int) -> str:
+        """Return the folder *channel* is archived in, one per channel.
+
+        Both lenses of a dual lens camera have the same name, and nothing stops
+        two NVR channels from sharing one. In a common folder, a recording of
+        the second would pass for an already archived one of the first whenever
+        their times match, so only the lowest channel gets the plain name.
+        """
+        camera_dir = slugify(self._api.camera_name(channel)) or f"channel_{channel}"
+        for other in self._api.stream_channels:
+            if other < channel and slugify(self._api.camera_name(other)) == camera_dir:
+                return f"{camera_dir}_ch{channel}"
+        return camera_dir
+
     async def _async_sync_channel(
         self, channel: int, start: datetime, now: datetime
     ) -> _SyncStats:
         """Download every not-yet-archived recording for one channel."""
         camera_name = self._api.camera_name(channel)
-        camera_dir = slugify(camera_name) or f"channel_{channel}"
+        camera_dir = self._camera_dir(channel)
         stats = _SyncStats()
 
         vod_files = await self._async_list_vod_files(channel, start, now, camera_name)
