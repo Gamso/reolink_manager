@@ -655,6 +655,28 @@ def test_existing_files_checks_each_day_folder_once(tmp_path: Path) -> None:
     assert _existing_files(targets) == {day / "a.mp4"}
 
 
+def test_existing_files_cost_does_not_grow_with_the_number_of_days(tmp_path: Path) -> None:
+    """Each target is looked at once, not once per day folder (a 365-day
+    retention used to take about 30 s)."""
+    reads = 0
+
+    class _CountingPath(type(tmp_path)):
+        @property
+        def parent(self):
+            nonlocal reads
+            reads += 1
+            return super().parent
+
+    targets = [_CountingPath(tmp_path / f"2026-09-{day:02}" / f"{n}.mp4") for day in range(1, 31) for n in range(10)]
+    for folder in {target.parent for target in targets}:
+        folder.mkdir()
+    targets[0].touch()
+    reads = 0
+
+    assert _existing_files(targets) == {targets[0]}
+    assert reads <= 2 * len(targets)
+
+
 async def test_sync_channel_checks_existence_in_one_executor_job(tmp_path: Path) -> None:
     _prepare_root(tmp_path)
     now = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)
