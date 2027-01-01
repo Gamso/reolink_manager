@@ -437,6 +437,20 @@ async def test_baichuan_listed_recording_is_downloaded_by_its_relative_name(tmp_
     assert api.download_vod.await_args.args[0] == "Mp4Record/2026-12-04/RecM0A_x.mp4"
 
 
+async def test_channels_sharing_a_name_get_their_own_folder(tmp_path: Path) -> None:
+    """Both lenses of a dual lens camera record at the same time under the same
+    name; each one's recording must be archived."""
+    now = datetime.now(timezone.utc)
+    vod = _vod_file(now - timedelta(hours=2), now - timedelta(hours=1, minutes=59))
+    api = _api([vod], channels=[0, 1])
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=7, stream="main")
+
+    await archiver.async_sync()
+
+    assert [call.kwargs["channel"] for call in api.download_vod.await_args_list] == [0, 1]
+    assert {path.relative_to(tmp_path).parts[0] for path in tmp_path.rglob("*.mp4")} == {"front_door", "front_door_ch1"}
+
+
 async def test_sync_skips_already_archived_recording(tmp_path: Path) -> None:
     _prepare_root(tmp_path)
     now = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)

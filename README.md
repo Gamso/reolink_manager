@@ -158,6 +158,10 @@ Layout on disk:
       143005-143100_Motion_Animal_Person.mp4
 ```
 
+Each channel has its own folder, named after the camera. When several channels
+share a name - both lenses of a dual lens camera do - the first keeps the plain
+name and the others get their channel number appended (`front_door_ch1`).
+
 Triggers are listed in the same order Reolink's own recording browser shows
 them (`Motion Animal Person`), so an archived filename reads like the entry it
 came from.
