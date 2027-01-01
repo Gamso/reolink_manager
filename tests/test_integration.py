@@ -269,6 +269,36 @@ async def test_reolink_unload_stops_a_running_archive_pass(
         await hass.services.async_call(DOMAIN, SERVICE_SYNC_RECORDINGS, {}, blocking=True)
 
 
+async def test_reolink_unload_stops_the_pass_even_after_another_trigger(
+    hass: HomeAssistant, reolink_entry: MockConfigEntry, manager_entry: MockConfigEntry, api: MagicMock, tmp_path: Path
+) -> None:
+    """A detection or the interval firing mid-pass must not make the
+    integration lose track of the pass that is actually running."""
+    started = asyncio.Event()
+
+    async def _hang(*_args, **_kwargs):
+        started.set()
+        await asyncio.sleep(3600)
+
+    api.request_vod_files = AsyncMock(side_effect=_hang)
+    hass.config_entries.async_update_entry(manager_entry, options=_options(str(tmp_path / "archive")))
+    await _setup(hass, manager_entry)
+    data = manager_entry.runtime_data
+    data.start_sync()
+    await asyncio.wait_for(started.wait(), 5)
+    task = data.sync_task
+
+    data.start_recent_sync()
+    data.start_sync()
+    assert data.sync_task is task
+
+    reolink_entry.mock_state(hass, ConfigEntryState.UNLOAD_IN_PROGRESS)
+    await hass.async_block_till_done()
+
+    assert task.cancelled()
+    assert data.archiver.running is False
+
+
 async def test_removed_reolink_entry_leaves_manager_waiting(
     hass: HomeAssistant, reolink_entry: MockConfigEntry, manager_entry: MockConfigEntry
 ) -> None:

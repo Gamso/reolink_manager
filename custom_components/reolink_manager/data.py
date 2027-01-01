@@ -41,9 +41,13 @@ class ReolinkManagerData:
         runtime_data = getattr(self.reolink_entry, "runtime_data", None)
         return getattr(runtime_data, "host", None) is self.host
 
+    def sync_running(self) -> bool:
+        """Return True while the task of an archive pass is alive."""
+        return self.sync_task is not None and not self.sync_task.done()
+
     def cancel_sync(self) -> None:
         """Stop a running archive pass, e.g. because the host went away."""
-        if self.sync_task is not None and not self.sync_task.done():
+        if self.sync_running():
             self.sync_task.cancel()
 
 
