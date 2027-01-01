@@ -561,15 +561,21 @@ def _recent_window_start(now: datetime) -> datetime:
 def _existing_files(targets: list[Path]) -> set[Path]:
     """Return which of *targets* already exist. Blocking; run in an executor.
 
-    Lists each distinct parent folder once instead of stat-ing every file.
+    Lists each distinct parent folder once instead of stat-ing every file, and
+    goes through the targets once: re-scanning them all for every folder takes
+    half a minute for a year of recordings.
     """
+    by_parent: dict[Path, list[Path]] = {}
+    for target in targets:
+        by_parent.setdefault(target.parent, []).append(target)
+
     existing: set[Path] = set()
-    for parent in {target.parent for target in targets}:
+    for parent, siblings in by_parent.items():
         try:
             names = set(os.listdir(parent))
         except FileNotFoundError:
             continue
-        existing.update(target for target in targets if target.parent == parent and target.name in names)
+        existing.update(target for target in siblings if target.name in names)
     return existing
 
 
