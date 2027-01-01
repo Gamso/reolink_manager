@@ -344,6 +344,54 @@ async def test_sync_channel_counts_already_archived(tmp_path: Path) -> None:
     assert stats.downloaded == 0
 
 
+async def test_recording_is_not_downloaded_again_when_its_triggers_change(tmp_path: Path) -> None:
+    """reolink_aio reports other triggers for the same recording when its
+    trigger search fails; that must not archive a second copy."""
+    _prepare_root(tmp_path)
+    now = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)
+    times = (now - timedelta(hours=2), now - timedelta(hours=1, minutes=59))
+    api = _api([_vod_file(*times, triggers=_Trigger.MOTION)])
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=7, stream="main")
+    await archiver._async_sync_channel(0, now - timedelta(days=1), now)
+
+    relisted = _api([_vod_file(*times, triggers=_Trigger.MOTION | _Trigger.PERSON)])
+    archiver = VodArchiver(_hass(), relisted, root=tmp_path, retention_days=7, stream="main")
+    stats = await archiver._async_sync_channel(0, now - timedelta(days=1), now)
+
+    assert stats.already_archived == 1
+    relisted.download_vod.assert_not_called()
+    assert [path.name for path in tmp_path.rglob("*.mp4")] == ["100000-100100_Motion.mp4"]
+
+
+async def test_recording_listed_twice_with_other_triggers_is_downloaded_once(tmp_path: Path) -> None:
+    """A recording spanning midnight is listed by both days, each search only
+    seeing the triggers of its own day."""
+    _prepare_root(tmp_path)
+    now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+    times = (datetime(2026, 9, 1, 23, 59, 30, tzinfo=timezone.utc), datetime(2026, 9, 2, 0, 0, 30, tzinfo=timezone.utc))
+    api = _api([])
+    api.request_vod_files = AsyncMock(
+        side_effect=[
+            ([], [_vod_file(*times, triggers=_Trigger.MOTION)]),
+            ([], [_vod_file(*times, triggers=_Trigger.PERSON)]),
+            ([], []),
+        ]
+    )
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=7, stream="main")
+
+    stats = await archiver._async_sync_channel(0, datetime(2026, 9, 1, tzinfo=timezone.utc), now)
+
+    assert stats.downloaded == 1
+
+
+def test_interrupted_download_does_not_count_as_archived(tmp_path: Path) -> None:
+    day = tmp_path / "front_door" / "2026-09-01"
+    day.mkdir(parents=True)
+    (day / "100000-100100_Motion.mp4.part").write_bytes(b"x")
+
+    assert _existing_files([day / "100000-100100_Motion.mp4"]) == set()
+
+
 async def test_failed_download_is_counted_not_raised(tmp_path: Path) -> None:
     _prepare_root(tmp_path)
     now = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)

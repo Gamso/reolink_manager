@@ -199,13 +199,25 @@ def _target_path(root: Path, camera_dir: str, vod_file: Any) -> Path:
 
     The name is derived from the recording's own start/end time and triggers
     rather than the camera's filename, which varies by model and is sometimes
-    just a bare timestamp with no extension. Deriving it means the same
-    recording always maps to the same path, which is what makes "already
-    downloaded?" a plain existence check.
+    just a bare timestamp with no extension. Only the day folder and the times
+    identify the recording (see `_recording_id`): the triggers are there for
+    the reader, and may differ from one listing to the next.
     """
     start = vod_file.start_time
     name = f"{start:%H%M%S}-{vod_file.end_time:%H%M%S}_{_trigger_slug(vod_file)}.mp4"
     return root / camera_dir / f"{start:%Y-%m-%d}" / name
+
+
+def _recording_id(file_name: str) -> str:
+    """Return the `HHMMSS-HHMMSS` part of an archived file's name.
+
+    The triggers after it are not stable. reolink_aio gets them from a separate
+    Baichuan search, limited to the queried window, and falls back to what the
+    file list itself says when that search fails; the two can disagree (the
+    file list adds "Timer" for a scheduled recording). Comparing whole names
+    would download the same recording again under its other name.
+    """
+    return file_name.partition("_")[0]
 
 
 def _download_source(file_name: str) -> str:
@@ -413,15 +425,20 @@ class VodArchiver:
 
         vod_files = await self._async_list_vod_files(channel, start, now, camera_name)
 
-        # Keyed by target path, because a recording that spans midnight is
-        # returned by both days' searches (the camera's Search matches any
-        # recording overlapping the window, not only ones starting inside it)
-        # and would otherwise be downloaded twice.
+        # One per recording, because one that spans midnight is returned by
+        # both days' searches (the camera's Search matches any recording
+        # overlapping the window, not only ones starting inside it) and would
+        # otherwise be downloaded twice.
         candidates: dict[Path, Any] = {}
+        seen: set[tuple[Path, str]] = set()
         for vod_file in vod_files:
             if _is_still_recording(vod_file.end_time, now):
                 continue
-            candidates.setdefault(_target_path(self._root, camera_dir, vod_file), vod_file)
+            target = _target_path(self._root, camera_dir, vod_file)
+            identity = (target.parent, _recording_id(target.name))
+            if identity not in seen:
+                seen.add(identity)
+                candidates[target] = vod_file
 
         # One executor job (one listdir per day folder) for the whole channel,
         # rather than one per listed recording.
@@ -545,8 +562,9 @@ def _recent_window_start(now: datetime) -> datetime:
 
 
 def _existing_files(targets: list[Path]) -> set[Path]:
-    """Return which of *targets* already exist. Blocking; run in an executor.
+    """Return which of *targets* are already archived. Blocking; run in an executor.
 
+    A recording counts as archived whatever triggers its file is named after.
     Lists each distinct parent folder once instead of stat-ing every file, and
     goes through the targets once: re-scanning them all for every folder takes
     half a minute for a year of recordings.
@@ -558,10 +576,10 @@ def _existing_files(targets: list[Path]) -> set[Path]:
     existing: set[Path] = set()
     for parent, siblings in by_parent.items():
         try:
-            names = set(os.listdir(parent))
+            archived = {_recording_id(name) for name in os.listdir(parent) if name.endswith(".mp4")}
         except FileNotFoundError:
             continue
-        existing.update(target for target in siblings if target.name in names)
+        existing.update(target for target in siblings if _recording_id(target.name) in archived)
     return existing
 
 
