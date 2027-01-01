@@ -299,6 +299,36 @@ async def test_reolink_unload_stops_the_pass_even_after_another_trigger(
     assert data.archiver.running is False
 
 
+async def test_detection_during_a_pass_is_synced_right_after_it(
+    hass: HomeAssistant, manager_entry: MockConfigEntry, api: MagicMock, tmp_path: Path
+) -> None:
+    """The running pass may have listed the camera before the new recording
+    existed: run one more recent-only pass, however many detections ended."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _wait(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        return [], []
+
+    api.request_vod_files = AsyncMock(side_effect=_wait)
+    hass.config_entries.async_update_entry(manager_entry, options=_options(str(tmp_path / "archive")))
+    await _setup(hass, manager_entry)
+    data = manager_entry.runtime_data
+
+    with patch.object(data.archiver, "_async_sync", wraps=data.archiver._async_sync) as passes:
+        data.start_sync()
+        await asyncio.wait_for(started.wait(), 5)
+        data.start_recent_sync()
+        data.start_recent_sync()
+        release.set()
+        await asyncio.wait_for(data.sync_task, 5)
+
+    assert [call.args or call.kwargs for call in passes.await_args_list] == [(False,), {"recent_only": True}]
+    assert data.archiver.running is False
+
+
 async def test_removed_reolink_entry_leaves_manager_waiting(
     hass: HomeAssistant, reolink_entry: MockConfigEntry, manager_entry: MockConfigEntry
 ) -> None:

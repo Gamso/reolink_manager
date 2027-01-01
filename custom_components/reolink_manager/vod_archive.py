@@ -277,11 +277,21 @@ class VodArchiver:
         self._retention_days = retention_days
         self._stream = stream
         self._running = False
+        self._recent_sync_queued = False
 
     @property
     def running(self) -> bool:
         """Return True while an archive pass is in progress."""
         return self._running
+
+    def queue_recent_sync(self) -> None:
+        """Run a `recent_only` pass right after the one in progress.
+
+        For a detection that ends mid-pass: the running pass may have listed
+        the camera before that recording existed. However many detections are
+        queued, one pass covers them all.
+        """
+        self._recent_sync_queued = True
 
     async def async_sync(self, *, recent_only: bool = False) -> None:
         """Run one archive pass, unless one is already in progress.
@@ -299,8 +309,12 @@ class VodArchiver:
         self._running = True
         try:
             await self._async_sync(recent_only)
+            while self._recent_sync_queued:
+                self._recent_sync_queued = False
+                await self._async_sync(recent_only=True)
         finally:
             self._running = False
+            self._recent_sync_queued = False
 
     async def _async_sync(self, recent_only: bool) -> None:
         try:

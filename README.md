@@ -145,6 +145,9 @@ firing twice. A sensor that starts up as `unknown`/`unavailable` and settles to
 `off` doesn't trigger anything - only settling *from `on`* counts, since
 nothing was actually just detected in the other case.
 
+A detection that ends while an archive pass is already running is not lost: a
+short pass over today's recordings runs as soon as the current one finishes.
+
 Layout on disk:
 
 ```

@@ -304,7 +304,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ReolinkManagerConfigEntr
                 # The archiver would skip an overlapping pass anyway, but
                 # starting it would replace sync_task: the running pass could
                 # then no longer be cancelled when the Reolink host goes away.
-                _LOGGER.debug("Archive pass already in progress for %s; skipping", entry.title)
+                _LOGGER.debug("Archive pass already in progress for %s", entry.title)
+                if recent_only:
+                    archiver.queue_recent_sync()
                 return
             data.sync_task = entry.async_create_background_task(
                 hass,
