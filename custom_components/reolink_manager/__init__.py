@@ -53,6 +53,7 @@ from .const import (
     ARCHIVE_INITIAL_DELAY_SECONDS,
     ARCHIVE_ISSUES,
     CONF_ARCHIVE_INTERVAL_HOURS,
+    CONF_ARCHIVE_MAX_SIZE_GB,
     CONF_ARCHIVE_PATH,
     CONF_ARCHIVE_RETENTION_DAYS,
     CONF_ARCHIVE_STREAM,
@@ -60,6 +61,7 @@ from .const import (
     CONF_TRIGGER_ENTITIES,
     CONF_TRIGGER_SETTLE_SECONDS,
     DEFAULT_ARCHIVE_INTERVAL_HOURS,
+    DEFAULT_ARCHIVE_MAX_SIZE_GB,
     DEFAULT_ARCHIVE_RETENTION_DAYS,
     DEFAULT_ARCHIVE_STREAM,
     DEFAULT_TRIGGER_SETTLE_SECONDS,
@@ -68,7 +70,7 @@ from .const import (
     SIGNAL_REOLINK_AVAILABILITY,
 )
 from .data import ReolinkManagerConfigEntry, ReolinkManagerData
-from .vod_archive import VodArchiver
+from .vod_archive import BYTES_PER_GB, VodArchiver
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
@@ -108,6 +110,7 @@ def _build_archiver(hass: HomeAssistant, entry: ConfigEntry, api) -> VodArchiver
             CONF_ARCHIVE_RETENTION_DAYS, DEFAULT_ARCHIVE_RETENTION_DAYS
         ),
         stream=entry.options.get(CONF_ARCHIVE_STREAM, DEFAULT_ARCHIVE_STREAM),
+        max_bytes=entry.options.get(CONF_ARCHIVE_MAX_SIZE_GB, DEFAULT_ARCHIVE_MAX_SIZE_GB) * BYTES_PER_GB,
     )
 
 

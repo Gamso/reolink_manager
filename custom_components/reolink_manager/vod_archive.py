@@ -18,6 +18,7 @@ never deletes anything from the camera itself.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextlib
 import errno
 import logging
@@ -28,7 +29,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiohttp
 from reolink_aio.exceptions import CredentialsInvalidError, LoginError, ReolinkConnectionError
@@ -51,6 +52,7 @@ DATE_DIR_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 MOUNT_PREFIX_PATTERN = re.compile(r"/mnt/[^/]+/")
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 BYTES_PER_GIB = 1024**3
+BYTES_PER_GB = 10**9
 
 # Download timeouts. Without them a camera that stops sending in the middle
 # of a file leaves the pass waiting forever, and since overlapping passes are
@@ -159,13 +161,116 @@ def _iter_day_dirs(root: Path) -> Iterator[tuple[date, Path]]:
                 continue
 
 
-def _archive_size(root: Path) -> int:
-    """Return the bytes used by archived recordings. Blocking; run in an executor."""
-    size = 0
+class _ArchivedFile(NamedTuple):
+    """One archived recording. Sorts oldest first."""
+
+    # Day folder and start time, e.g. "2026-09-01/143005".
+    age_key: str
+    size: int
+    path: Path
+
+
+def _age_key(path: Path) -> str:
+    """Return the sort key of a recording archived at *path*."""
+    return f"{path.parent.name}/{path.name[:6]}"
+
+
+class _ArchiveIndex:
+    """The archived recordings and their total size, kept up to date in memory.
+
+    Also decides which recordings stay when the archive has a maximum size
+    (*max_bytes*, 0 for none): always the most recent ones. Room is only ever
+    made by giving up recordings older than the one it is for, so what was
+    deleted is not downloaded again only to be deleted once more.
+    """
+
+    def __init__(self, files: list[_ArchivedFile], max_bytes: int = 0) -> None:
+        self._files = sorted(files)
+        self._max_bytes = max_bytes
+        self.size = sum(file.size for file in files)
+
+    def add(self, path: Path, size: int) -> None:
+        """Record a newly archived file."""
+        bisect.insort(self._files, _ArchivedFile(_age_key(path), size, path))
+        self.size += size
+
+    def has_room_for(self, path: Path, size: int) -> bool:
+        """Return True if a recording fits, giving up older ones if need be."""
+        if not self._max_bytes:
+            return True
+        excess = self.size + size - self._max_bytes
+        key = _age_key(path)
+        for file in self._files:
+            if excess <= 0 or file.age_key >= key:
+                break
+            excess -= file.size
+        return excess <= 0
+
+    def pop_excess(self) -> list[Path]:
+        """Drop the oldest recordings over the limit; returns the files to delete."""
+        count = 0
+        while self._max_bytes and self.size > self._max_bytes and count < len(self._files):
+            self.size -= self._files[count].size
+            count += 1
+        if not count:
+            return []
+        excess, self._files = self._files[:count], self._files[count:]
+        return [file.path for file in excess]
+
+    @property
+    def average_size(self) -> int:
+        """Return what to expect of a recording whose size the camera doesn't report."""
+        return self.size // len(self._files) if self._files else 0
+
+    def select(self, recordings: list[tuple[Path, int]]) -> list[Path]:
+        """Return which *recordings* (path, size) to download, most recent first.
+
+        Stops at the first one that doesn't fit: a smaller, older one may, but
+        would be given up for it on the next pass.
+        """
+        trial = _ArchiveIndex(self._files, self._max_bytes)
+        selected: list[Path] = []
+        for path, size in sorted(recordings, key=lambda item: _age_key(item[0]), reverse=True):
+            size = size or self.average_size
+            if not trial.has_room_for(path, size):
+                break
+            trial.add(path, size)
+            trial.pop_excess()
+            selected.append(path)
+        return selected
+
+
+def _scan_archive(root: Path) -> list[_ArchivedFile]:
+    """Return every archived recording. Blocking; run in an executor."""
+    files = []
     for _, date_dir in _iter_day_dirs(root):
         with os.scandir(date_dir) as entries:
-            size += sum(entry.stat().st_size for entry in entries if entry.name.endswith(".mp4") and entry.is_file())
-    return size
+            for entry in entries:
+                if entry.name.endswith(".mp4") and entry.is_file():
+                    path = date_dir / entry.name
+                    files.append(_ArchivedFile(_age_key(path), entry.stat().st_size, path))
+    return files
+
+
+def _delete_recordings(root: Path, paths: list[Path]) -> None:
+    """Delete archived recordings, and day folders left empty. Blocking; run in an executor.
+
+    Like pruning, only in a tree that still carries the archive marker. One
+    that cannot be deleted doesn't keep the others; the error is raised after.
+    """
+    if not (root / ARCHIVE_MARKER_FILENAME).exists():
+        raise ArchiveRootError(f"{root} is no longer available (marker file missing)")
+    error: OSError | None = None
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as err:
+            error = error or err
+    for day_dir in {path.parent for path in paths}:
+        with contextlib.suppress(OSError):
+            day_dir.rmdir()
+    if error is not None:
+        raise error
 
 
 def _prune_archive(root: Path, cutoff: date) -> int:
@@ -290,8 +395,9 @@ def _vod_size(vod_file: Any) -> int:
     """Return a recording's size in bytes, or 0 when the camera didn't report one.
 
     `VOD_file.size` reads a key that isn't present on every model/firmware and
-    raises if it's missing. It is only used for a log line, so a missing size
-    must not take the whole pass down with it.
+    raises if it's missing. It is only used for a log line and to choose what
+    fits under the maximum size, which can do with an estimate, so a missing
+    size must not take the whole pass down with it.
     """
     try:
         return int(vod_file.size)
@@ -340,6 +446,7 @@ class VodArchiver:
         root: Path,
         retention_days: int,
         stream: str,
+        max_bytes: int = 0,
     ) -> None:
         self._hass = hass
         self._api = api
@@ -351,7 +458,11 @@ class VodArchiver:
         self._unreachable_errors = 0
         self.status = ArchiveStatus()
         self._listeners: list[CALLBACK_TYPE] = []
-        self._size: int | None = None
+        self._max_bytes = max_bytes
+        # Built by the first pass, and again by every full one.
+        self._index: _ArchiveIndex | None = None
+        # Recordings deleted by the current pass to stay under the maximum size.
+        self._deleted_over_limit = 0
         # Recordings that failed, by day folder and times, until archived.
         self._failed: set[tuple[Path, str]] = set()
         self._no_http_warned = False
@@ -382,7 +493,7 @@ class VodArchiver:
         self.status = ArchiveStatus(
             last_complete_pass=dt_util.utcnow() if complete else previous.last_complete_pass,
             failed_recordings=len(self._failed),
-            size_bytes=self._size if self._size is not None else previous.size_bytes,
+            size_bytes=self._index.size if self._index is not None else previous.size_bytes,
             problem=problem,
             problem_detail=detail,
         )
@@ -461,6 +572,7 @@ class VodArchiver:
         self._unreachable_errors = 0
         self._stop_reason = None
         self._stop_problem = None
+        self._deleted_over_limit = 0
         try:
             await self._hass.async_add_executor_job(_prepare_root, self._root)
         except OSError as err:
@@ -499,10 +611,19 @@ class VodArchiver:
         try:
             if not recent_only:
                 removed = await self._hass.async_add_executor_job(_prune_archive, self._root, cutoff)
-            if not recent_only or self._size is None:
-                self._size = await self._hass.async_add_executor_job(_archive_size, self._root)
         except OSError as err:
-            _LOGGER.error("Could not prune or measure the archive in %s: %s", self._root, err)
+            _LOGGER.error("Could not prune the archive in %s: %s", self._root, err)
+        try:
+            if not recent_only or self._index is None:
+                files = await self._hass.async_add_executor_job(_scan_archive, self._root)
+                self._index = _ArchiveIndex(files, self._max_bytes)
+                await self._async_enforce_limit()  # it may have been lowered
+        except OSError as err:
+            _LOGGER.error("Could not measure the archive in %s, or bring it under its maximum size: %s", self._root, err)
+            if self._max_bytes and self._index is None:
+                # Without knowing its size, downloading could fill the disk.
+                self._async_finish_pass(PROBLEM_DISK_UNAVAILABLE, str(err))
+                return
 
         # A full pass looks at every recording again, so it starts a new list
         # of failures; if it is cut short, the old ones are still to be retried.
@@ -550,6 +671,14 @@ class VodArchiver:
             _LOGGER.info(summary, *args)
         else:
             _LOGGER.debug(summary, *args)
+
+        if self._deleted_over_limit:
+            _LOGGER.info(
+                "Deleted the %d oldest recording(s) from %s to stay under %d GB",
+                self._deleted_over_limit,
+                self._root,
+                self._max_bytes // BYTES_PER_GB,
+            )
 
         problem, detail = self._stop_problem, self._stop_reason or ""
         if self._no_http_warned:
@@ -665,9 +794,25 @@ class VodArchiver:
         if not pending:
             return stats
 
-        # Oldest first, so an interrupted run always makes deterministic
-        # progress from the far end of the retention window.
-        ordered = sorted(pending.items(), key=lambda item: item[1].start_time)
+        if self._max_bytes and self._index is not None:
+            # Most recent first: those are the ones that stay, so nothing is
+            # downloaded only to be given up for the next one.
+            sizes = [(target, _vod_size(vod_file)) for target, vod_file in pending.items()]
+            selected = await self._hass.async_add_executor_job(self._index.select, sizes)
+            ordered = [(target, pending[target]) for target in selected]
+            if left_out := len(pending) - len(ordered):
+                _LOGGER.debug(
+                    "%s (channel %s): leaving out the %d oldest recording(s), over the archive's maximum size",
+                    camera_name,
+                    channel,
+                    left_out,
+                )
+            if not ordered:
+                return stats
+        else:
+            # Oldest first, so an interrupted run always makes deterministic
+            # progress from the far end of the retention window.
+            ordered = sorted(pending.items(), key=lambda item: item[1].start_time)
         total_bytes = sum(_vod_size(vod_file) for _, vod_file in ordered)
         _LOGGER.info(
             "Archiving %d recording(s) (%.2f GiB) for %s (channel %s)",
@@ -678,6 +823,11 @@ class VodArchiver:
         )
 
         for target, vod_file in ordered:
+            if self._index is not None and not self._index.has_room_for(
+                target, _vod_size(vod_file) or self._index.average_size
+            ):
+                # The previous ones turned out bigger than expected.
+                break
             identity = (target.parent, _recording_id(target.name))
             if await self._async_download(channel, vod_file, target):
                 stats.downloaded += 1
@@ -749,10 +899,23 @@ class VodArchiver:
             self._register_failure(err, "Could not rename %s to its final name", part)
             await self._hass.async_add_executor_job(_unlink_quietly, part)
             return False
-        if self._size is not None:
-            self._size += written
         _LOGGER.debug("Archived %s (%d bytes)", target, written)
+        if self._index is not None:
+            self._index.add(target, written)
+            try:
+                await self._async_enforce_limit()
+            except ArchiveRootError:
+                raise
+            except OSError as err:
+                self._register_failure(err, "Could not delete recordings over the maximum size from %s", self._root)
         return True
+
+    async def _async_enforce_limit(self) -> None:
+        """Delete the oldest recordings while the archive is over its maximum size."""
+        if self._index is None or not (excess := self._index.pop_excess()):
+            return
+        self._deleted_over_limit += len(excess)
+        await self._hass.async_add_executor_job(_delete_recordings, self._root, excess)
 
     async def _async_write(self, download: Any, part: Path) -> int:
         """Stream a download to disk, returning the number of bytes written.

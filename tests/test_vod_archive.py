@@ -300,8 +300,7 @@ async def test_list_vod_files_survives_one_days_failure(tmp_path: Path) -> None:
 
 
 def test_vod_size_falls_back_to_zero_when_camera_reports_none() -> None:
-    """Size is only used for a log line; a model that omits it must not take
-    the whole pass down."""
+    """A model that omits the size must not take the whole pass down."""
     vod = MagicMock()
     type(vod).size = property(lambda _self: (_ for _ in ()).throw(KeyError("size")))
     assert _vod_size(vod) == 0

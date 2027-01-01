@@ -29,6 +29,7 @@ from .const import (
     ARCHIVE_MARKER_FILENAME,
     ARCHIVE_STREAMS,
     CONF_ARCHIVE_INTERVAL_HOURS,
+    CONF_ARCHIVE_MAX_SIZE_GB,
     CONF_ARCHIVE_PATH,
     CONF_ARCHIVE_RETENTION_DAYS,
     CONF_ARCHIVE_STREAM,
@@ -36,6 +37,7 @@ from .const import (
     CONF_TRIGGER_ENTITIES,
     CONF_TRIGGER_SETTLE_SECONDS,
     DEFAULT_ARCHIVE_INTERVAL_HOURS,
+    DEFAULT_ARCHIVE_MAX_SIZE_GB,
     DEFAULT_ARCHIVE_RETENTION_DAYS,
     DEFAULT_ARCHIVE_STREAM,
     DEFAULT_TRIGGER_SETTLE_SECONDS,
@@ -175,6 +177,7 @@ class ReolinkManagerOptionsFlow(OptionsFlow):
                     data={
                         CONF_ARCHIVE_PATH: raw_path,
                         CONF_ARCHIVE_RETENTION_DAYS: int(user_input[CONF_ARCHIVE_RETENTION_DAYS]),
+                        CONF_ARCHIVE_MAX_SIZE_GB: int(user_input[CONF_ARCHIVE_MAX_SIZE_GB]),
                         CONF_ARCHIVE_INTERVAL_HOURS: int(user_input[CONF_ARCHIVE_INTERVAL_HOURS]),
                         CONF_ARCHIVE_STREAM: user_input[CONF_ARCHIVE_STREAM],
                         CONF_TRIGGER_ENTITIES: user_input.get(CONF_TRIGGER_ENTITIES, []),
@@ -198,6 +201,18 @@ class ReolinkManagerOptionsFlow(OptionsFlow):
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=1, max=365, step=1, mode=selector.NumberSelectorMode.BOX
+                    )
+                ),
+                vol.Required(
+                    CONF_ARCHIVE_MAX_SIZE_GB,
+                    default=options.get(CONF_ARCHIVE_MAX_SIZE_GB, DEFAULT_ARCHIVE_MAX_SIZE_GB),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=100000,
+                        step=1,
+                        unit_of_measurement="GB",
+                        mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
                 vol.Required(
