@@ -294,6 +294,16 @@ An NVR whose channels all live under a single Reolink entry is handled by that
 one Reolink Manager entry instead - switches and the archive both iterate over
 every channel it exposes.
 
+## Reporting a problem
+
+On **Settings > Devices & services > Reolink Manager**, open the menu of the
+entry and choose **Download diagnostics**, then attach the file to your
+[issue](https://github.com/Gamso/reolink_manager/issues). It holds the versions,
+the camera model and firmware, a summary of the recording schedules, your
+archive options and the outcome of the last pass. It never holds passwords,
+network addresses, the camera's UID or MAC address, or the names of your cameras
+and entities. The path of the archive folder is included.
+
 ## Development
 
 See [`.devcontainer/README.md`](.devcontainer/README.md) for the VS Code
