@@ -30,6 +30,9 @@ class ReolinkManagerData:
     start_sync: Callable[..., None] | None = None
     start_recent_sync: Callable[[], None] | None = None
     sync_task: asyncio.Task | None = field(default=None, repr=False)
+    # Held while a switch rewrites the recording schedule: every trigger of a
+    # channel lives in one table, sent whole.
+    schedule_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def is_current(self) -> bool:
         """Return True while the borrowed host is still the live one."""

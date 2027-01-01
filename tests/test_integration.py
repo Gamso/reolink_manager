@@ -97,6 +97,29 @@ async def test_turning_a_switch_off_sends_the_schedule(
     assert body[0]["param"]["Rec"]["schedule"]["table"]["MD"] == "0" * 168
 
 
+async def test_switches_changed_together_do_not_undo_each_other(
+    hass: HomeAssistant, manager_entry: MockConfigEntry, api: MagicMock
+) -> None:
+    """All triggers share one table, sent whole: concurrent writes must each
+    build on the previous one's result."""
+    camera = dict(api._recording_settings[0]["schedule"]["table"])
+
+    async def _send(body):
+        await asyncio.sleep(0)
+        camera.update(body[0]["param"]["Rec"]["schedule"]["table"])
+        await asyncio.sleep(0)
+        api._recording_settings[0]["schedule"]["table"] = dict(camera)
+
+    api.send_setting = AsyncMock(side_effect=_send)
+    await _setup(hass, manager_entry)
+
+    await hass.services.async_call("switch", "toggle", {"entity_id": [MOTION, ANIMAL]}, blocking=True)
+
+    assert camera == {"MD": "0" * 168, "AI_ANIMAL": "1" * 168}
+    assert hass.states.get(MOTION).state == "off"
+    assert hass.states.get(ANIMAL).state == "on"
+
+
 # --- service ------------------------------------------------------------------
 
 
