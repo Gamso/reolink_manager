@@ -38,6 +38,7 @@ from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    REOLINK_DOMAIN,
     SIGNAL_REOLINK_AVAILABILITY,
     TRIGGER_FALLBACK_TRANSLATION_KEY,
     TRIGGER_TRANSLATION_KEYS,
@@ -45,11 +46,6 @@ from .const import (
 from .data import ReolinkManagerConfigEntry, ReolinkManagerData
 
 _LOGGER = logging.getLogger(__name__)
-
-# Domain of the official integration entities are attached to, so the
-# switches show up on the same HA device as the camera's own entities
-# instead of spawning a duplicate device.
-REOLINK_DOMAIN = "reolink"
 
 # The official integration's update command for the recording settings, as
 # registered by its own switch.record (`cmd_key="GetRec"`); reolink_aio sends

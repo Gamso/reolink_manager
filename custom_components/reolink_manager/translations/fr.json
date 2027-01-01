@@ -48,6 +48,17 @@
     }
   },
   "entity": {
+    "sensor": {
+      "archive_last_complete_pass": {
+        "name": "Dernier archivage complet"
+      },
+      "archive_failed_recordings": {
+        "name": "Enregistrements non archivés"
+      },
+      "archive_size": {
+        "name": "Taille de l'archive"
+      }
+    },
     "switch": {
       "motion_recording": {
         "name": "Enregistrement sur mouvement"
@@ -73,6 +84,20 @@
       "trigger_recording": {
         "name": "Enregistrement sur {trigger}"
       }
+    }
+  },
+  "issues": {
+    "archive_unavailable": {
+      "title": "Archive des enregistrements indisponible pour {name}",
+      "description": "Les enregistrements de {name} ne sont plus archivés : le dossier `{path}` est inutilisable.\n\nErreur signalée : {error}\n\nS'il est sur un disque externe, vérifiez que celui-ci est branché et monté. Ce message disparaît après le prochain passage réussi."
+    },
+    "archive_not_writable": {
+      "title": "Impossible d'écrire dans l'archive de {name}",
+      "description": "Les enregistrements de {name} ne sont plus archivés : le disque qui contient `{path}` est plein ou en lecture seule.\n\nErreur signalée : {error}\n\nLibérez de l'espace, réduisez la durée de conservation dans les options de Reolink Manager, ou vérifiez le disque. Ce message disparaît après le prochain passage réussi."
+    },
+    "camera_without_http": {
+      "title": "Les enregistrements de {name} ne peuvent pas être archivés",
+      "description": "Les enregistrements ne se téléchargent qu'en HTTP ou HTTPS, et aucun des deux n'est activé sur {name}.\n\nSi la caméra le permet, activez HTTP ou HTTPS dans ses paramètres réseau (dans l'application Reolink), puis rechargez l'intégration Reolink. Sinon, videz le dossier d'archive dans les options de Reolink Manager."
     }
   },
   "selector": {

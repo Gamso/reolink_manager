@@ -48,6 +48,17 @@
     }
   },
   "entity": {
+    "sensor": {
+      "archive_last_complete_pass": {
+        "name": "Last complete archive pass"
+      },
+      "archive_failed_recordings": {
+        "name": "Recordings not archived"
+      },
+      "archive_size": {
+        "name": "Archive size"
+      }
+    },
     "switch": {
       "motion_recording": {
         "name": "Motion recording"
@@ -73,6 +84,20 @@
       "trigger_recording": {
         "name": "{trigger} recording"
       }
+    }
+  },
+  "issues": {
+    "archive_unavailable": {
+      "title": "Recording archive unavailable for {name}",
+      "description": "Recordings of {name} are not being archived: the folder `{path}` cannot be used.\n\nReported error: {error}\n\nIf it is on an external disk, check that the disk is connected and mounted. This message goes away after the next successful pass."
+    },
+    "archive_not_writable": {
+      "title": "Recording archive of {name} cannot be written to",
+      "description": "Recordings of {name} are not being archived: the disk holding `{path}` is full or read-only.\n\nReported error: {error}\n\nFree some space, shorten the retention in the Reolink Manager options, or check the disk. This message goes away after the next successful pass."
+    },
+    "camera_without_http": {
+      "title": "Recordings of {name} cannot be archived",
+      "description": "Recordings can only be downloaded over HTTP or HTTPS, and {name} has neither enabled.\n\nIf the camera supports it, enable HTTP or HTTPS in its network settings (in the Reolink app), then reload the Reolink integration. Otherwise, clear the archive folder in the Reolink Manager options."
     }
   },
   "selector": {
