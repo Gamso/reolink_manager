@@ -35,10 +35,13 @@ CONF_ARCHIVE_PATH = "archive_path"
 CONF_ARCHIVE_RETENTION_DAYS = "archive_retention_days"
 CONF_ARCHIVE_INTERVAL_HOURS = "archive_interval_hours"
 CONF_ARCHIVE_STREAM = "archive_stream"
+# In GB (10^9 bytes, as the archive size sensor shows it); 0 means no limit.
+CONF_ARCHIVE_MAX_SIZE_GB = "archive_max_size_gb"
 
 DEFAULT_ARCHIVE_RETENTION_DAYS = 7
 DEFAULT_ARCHIVE_INTERVAL_HOURS = 6
 DEFAULT_ARCHIVE_STREAM = "main"
+DEFAULT_ARCHIVE_MAX_SIZE_GB = 0
 ARCHIVE_STREAMS = ["main", "sub"]
 
 # Written at the root of the archive directory the first time it is used -

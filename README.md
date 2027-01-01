@@ -82,6 +82,7 @@ when a folder is set, and is off when it's left empty. The options are:
 | -- | -- |
 | Archive folder | Absolute path, e.g. `/media/reolink` or a folder on an external disk such as `/media/usb/reolink`. Leave empty to disable the archive. Its **parent** must already exist, and the folder itself must be new, empty, or an existing Reolink Manager archive (see [What pruning will and won't touch](#what-pruning-will-and-wont-touch)). |
 | Keep downloaded recordings for | Retention in days (default 7). |
+| Maximum archive size | In GB (default 0: no limit). Past it, the oldest archived recordings are deleted, even within the retention (see [Limiting the size](#limiting-the-size)). |
 | Check for new recordings every | Interval in hours (default 6). |
 | Stream to download | `main` (full resolution, large) or `sub` (low resolution, much smaller). |
 | Sync immediately when these clear | Optional list of `binary_sensor` entities - typically this camera's own person/animal/vehicle sensors from the Reolink integration. |
@@ -200,8 +201,8 @@ Expired recordings are still pruned, and the next pass picks up the rest.
 
 ### What pruning will and won't touch
 
-Retention deletes **archived copies only**. Nothing is ever deleted from the
-camera. Because the archive folder is a path you supply - quite possibly an
+The retention and the maximum size delete **archived copies only**. Nothing is
+ever deleted from the camera. Because the archive folder is a path you supply - quite possibly an
 external disk holding other data - the archive is deliberately careful about
 where it writes and what it deletes.
 
@@ -231,6 +232,19 @@ Pruning itself:
 
 Ages come from the date directory (the recording's start date), not file
 mtimes, which would reflect download time instead.
+
+### Limiting the size
+
+With a maximum size, the archive holds the most recent recordings that fit,
+all channels together, and never anything older than the retention. When a new
+recording doesn't fit, the oldest archived ones are deleted to make room.
+Recordings still on the camera but too old to fit are not downloaded.
+
+- The limit covers this archive only, not the rest of the disk. Set it below
+  the disk's capacity, and remember that each Reolink Manager entry has its own.
+- The new recording is completely downloaded before older ones are deleted, so
+  the archive can briefly exceed the limit by one recording.
+- Downloads run most recent first instead of oldest first.
 
 ### First run
 

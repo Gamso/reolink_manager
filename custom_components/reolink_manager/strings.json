@@ -25,6 +25,7 @@
         "data": {
           "archive_path": "Archive folder",
           "archive_retention_days": "Keep downloaded recordings for (days)",
+          "archive_max_size_gb": "Maximum archive size",
           "archive_interval_hours": "Check for new recordings every (hours)",
           "archive_stream": "Stream to download",
           "trigger_entities": "Sync immediately when these clear",
@@ -33,6 +34,7 @@
         "data_description": {
           "archive_path": "Absolute path, for example /media/reolink or an external disk's mount point. Its parent folder must already exist, and the folder itself must be new, empty, or an existing Reolink Manager archive. Leave empty to disable the archive.",
           "archive_retention_days": "Archived copies older than this are deleted from the archive folder. Nothing is deleted from the camera.",
+          "archive_max_size_gb": "Past this size, the oldest archived recordings are deleted to make room for new ones, even if they are more recent than the limit above. 0 means no limit. Set it below the capacity of the disk. Nothing is deleted from the camera.",
           "archive_stream": "The main stream is full resolution and much larger; the sub stream is far smaller but low resolution.",
           "trigger_entities": "Typically this camera's own person/animal/vehicle binary sensors from the Reolink integration. When one goes from detected back to clear, a sync starts after the wait below - on top of the periodic schedule, not instead of it. Leave empty to rely on the periodic schedule only.",
           "trigger_settle_seconds": "The camera needs a moment to finish writing a recording after detection ends. Too short and the sync may run before the file exists yet; it will simply be picked up on the next periodic or triggered sync instead."
