@@ -5,6 +5,10 @@ on:
     branches:
       - main
   pull_request:
+  # Home Assistant and reolink_aio move on without this repository changing:
+  # find out within a week rather than at the next push.
+  schedule:
+    - cron: "30 4 * * 1"
 
 jobs:
   tests:
