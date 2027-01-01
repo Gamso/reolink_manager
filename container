@@ -6,7 +6,7 @@
 
 function get_dev() {
      pip install -r requirements_dev.txt
-     pip install -r requirements_test.txt
+     bash scripts/install_test_deps.sh
 }
 
 echo "arguments are: "$1
