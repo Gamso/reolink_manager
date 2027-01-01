@@ -496,6 +496,11 @@ class VodArchiver:
 
         try:
             written = await self._async_write(download, part)
+        except asyncio.CancelledError:
+            # Entry unloaded, or the Reolink host went away: don't leave the
+            # unfinished download on the disk until pruning finds it.
+            await self._hass.async_add_executor_job(_unlink_quietly, part)
+            raise
         except Exception:  # pylint: disable=broad-exception-caught
             _LOGGER.exception("Download of %s failed", vod_file.file_name)
             await self._hass.async_add_executor_job(_unlink_quietly, part)
