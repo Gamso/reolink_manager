@@ -224,7 +224,9 @@ visual record.
   per-trigger schedule table. If it doesn't, or only exposes trigger types you
   don't care about, no switches (or fewer than expected) are created - check
   the `custom_components.reolink_manager` debug log.
-- For the archive: enough free space for the retention window, and a path Home
+- For the archive: HTTP or HTTPS enabled on the camera (recordings can't be
+  downloaded from a camera that only speaks Reolink's own Baichuan protocol),
+  enough free space for the retention window, and a path Home
   Assistant can write to (inside a container, the disk has to be mounted into
   it).
 

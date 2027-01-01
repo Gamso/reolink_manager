@@ -299,6 +299,7 @@ class VodArchiver:
         # Why the pass in progress is being cut short, if it is.
         self._stop_reason: str | None = None
         self._unreachable_errors = 0
+        self._no_http_warned = False
         self._stream = stream
         self._running = False
 
@@ -325,6 +326,25 @@ class VodArchiver:
             await self._async_sync(recent_only)
         finally:
             self._running = False
+
+    def _channels_to_sync(self) -> list[int]:
+        """Return the channels to archive: none when recordings can't be downloaded.
+
+        reolink_aio only downloads recordings over HTTP(S). A camera reachable
+        through Baichuan alone still lists them, and every download would fail.
+        """
+        if getattr(self._api, "baichuan_only", False) is not True:
+            return self._api.stream_channels
+        if not self._no_http_warned:
+            self._no_http_warned = True
+            _LOGGER.warning(
+                "Recordings of %s cannot be archived: it has no HTTP(S) access, which "
+                "downloading them requires. If the camera supports HTTP or HTTPS, enable it "
+                "in its network settings and reload the Reolink integration; otherwise clear "
+                "the archive folder in the Reolink Manager options",
+                self._api.nvr_name,
+            )
+        return []
 
     def _register_failure(self, err: Exception, message: str, *args: Any) -> None:
         """Log a failure, and decide whether going on with the pass makes sense."""
@@ -376,7 +396,7 @@ class VodArchiver:
 
         stats = _SyncStats()
         try:
-            for channel in self._api.stream_channels:
+            for channel in self._channels_to_sync():
                 stats.add(await self._async_sync_channel(channel, window_start, now))
                 if self._stop_reason:
                     break

@@ -551,6 +551,22 @@ async def test_full_disk_ends_the_pass_but_still_prunes(tmp_path: Path, monkeypa
     assert not expired.exists()
 
 
+async def test_camera_without_http_warns_once_and_only_prunes(tmp_path: Path, caplog) -> None:
+    _prepare_root(tmp_path)
+    expired = _seed_archive(tmp_path, "front_door", "2020-01-01", ["old.mp4"])
+    api = _api(_ten_recordings())
+    api.baichuan_only = True
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=1, stream="main")
+
+    await archiver.async_sync()
+    await archiver.async_sync()
+
+    api.request_vod_files.assert_not_called()
+    api.download_vod.assert_not_called()
+    assert caplog.text.count("has no HTTP(S) access") == 1
+    assert not expired.exists()
+
+
 async def test_concurrent_sync_is_skipped(tmp_path: Path) -> None:
     _prepare_root(tmp_path)
     api = _api([])
