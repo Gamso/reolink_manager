@@ -1,12 +1,14 @@
 """Tests for the recording-archive download and prune logic."""
 
 import asyncio
+import errno
 from datetime import date, datetime, timedelta, timezone
 from enum import IntFlag, auto
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from reolink_aio.exceptions import ApiError, ReolinkConnectionError
 
 from custom_components.reolink_manager import vod_archive
 from custom_components.reolink_manager.const import ARCHIVE_MARKER_FILENAME
@@ -471,6 +473,82 @@ async def test_listing_failure_does_not_abort_the_pass(tmp_path: Path) -> None:
     await archiver._async_sync_channel(0, now - timedelta(days=7), now)
 
     api.download_vod.assert_not_called()
+
+
+def _ten_recordings() -> list:
+    now = datetime.now(timezone.utc)
+    return [_vod_file(now - timedelta(hours=3, minutes=m + 1), now - timedelta(hours=3, minutes=m)) for m in range(10)]
+
+
+async def test_unreachable_camera_ends_the_pass(tmp_path: Path, caplog) -> None:
+    api = _api(_ten_recordings())
+    api.download_vod = AsyncMock(side_effect=ReolinkConnectionError("offline"))
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=1, stream="main")
+
+    await archiver.async_sync()
+
+    assert api.download_vod.await_count == vod_archive.MAX_UNREACHABLE_ERRORS
+    assert "Archive pass cut short" in caplog.text
+    assert "Traceback" not in caplog.text
+
+    await archiver.async_sync()  # the next pass starts afresh
+    assert api.download_vod.await_count == 2 * vod_archive.MAX_UNREACHABLE_ERRORS
+
+
+async def test_unreachable_camera_stops_listing_every_day_and_channel(tmp_path: Path) -> None:
+    api = _api([], channels=[0, 1])
+    api.request_vod_files = AsyncMock(side_effect=ReolinkConnectionError("offline"))
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=30, stream="main")
+
+    await archiver.async_sync()
+
+    assert api.request_vod_files.await_count == vod_archive.MAX_UNREACHABLE_ERRORS
+
+
+async def test_bad_recordings_never_block_the_ones_after_them(tmp_path: Path) -> None:
+    """Downloads go oldest first: giving up on errors about the recordings
+    themselves would keep newer ones from ever being archived."""
+    api = _api(_ten_recordings())
+    good = api._download
+    api.download_vod = AsyncMock(side_effect=[ApiError("404")] * 9 + [good])
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=1, stream="main")
+
+    await archiver.async_sync()
+
+    assert api.download_vod.await_count == 10
+    assert len(list(tmp_path.rglob("*.mp4"))) == 1
+
+
+async def test_stalling_recordings_never_block_the_ones_after_them(tmp_path: Path, monkeypatch) -> None:
+    """A download that starts proves the camera is there, even if it stalls."""
+    monkeypatch.setattr(vod_archive, "DOWNLOAD_CHUNK_TIMEOUT_SECONDS", 0.01)
+    api = _api(_ten_recordings())
+    good = api._download
+    stalled = MagicMock(length=4, stream=_StallingStream())
+    api.download_vod = AsyncMock(side_effect=[stalled] * 9 + [good])
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=1, stream="main")
+
+    await archiver.async_sync()
+
+    assert api.download_vod.await_count == 10
+    assert len(list(tmp_path.rglob("*.mp4"))) == 1
+
+
+async def test_full_disk_ends_the_pass_but_still_prunes(tmp_path: Path, monkeypatch) -> None:
+    _prepare_root(tmp_path)
+    expired = _seed_archive(tmp_path, "front_door", "2020-01-01", ["old.mp4"])
+    api = _api(_ten_recordings())
+
+    def _full(_path):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(vod_archive, "_open_for_write", _full)
+    archiver = VodArchiver(_hass(), api, root=tmp_path, retention_days=1, stream="main")
+
+    await archiver.async_sync()
+
+    assert api.download_vod.await_count == 1
+    assert not expired.exists()
 
 
 async def test_concurrent_sync_is_skipped(tmp_path: Path) -> None:

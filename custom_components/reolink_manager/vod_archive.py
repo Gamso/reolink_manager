@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -27,6 +28,9 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from time import monotonic
 from typing import Any
+
+import aiohttp
+from reolink_aio.exceptions import CredentialsInvalidError, LoginError, ReolinkConnectionError
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util, slugify
@@ -51,6 +55,25 @@ DOWNLOAD_CHUNK_TIMEOUT_SECONDS = 60
 # - one whole file, however steadily it trickles in: generous enough for a
 #   large main-stream recording over the camera's slow HTTP interface.
 DOWNLOAD_FILE_TIMEOUT_SECONDS = 3 * 60 * 60
+
+# Errors that say the camera cannot be reached at all, as opposed to a problem
+# with one recording. TimeoutError covers reolink_aio's ReolinkTimeoutError and
+# the timeouts above.
+UNREACHABLE_ERRORS = (
+    CredentialsInvalidError,
+    LoginError,
+    ReolinkConnectionError,
+    TimeoutError,
+    aiohttp.ClientConnectionError,
+)
+# This many of them in a row end the pass. Carrying on would spend up to a
+# minute on each remaining recording. One answer from the camera (a listing, a
+# download that starts, even an error about a recording) starts the count
+# again, so recordings that always stall can't keep newer ones from being
+# archived.
+MAX_UNREACHABLE_ERRORS = 3
+# No later recording can be written either.
+DISK_FULL_ERRNOS = {errno.ENOSPC, errno.EDQUOT, errno.EROFS}
 
 # A recording whose end time is this recent may still be being written by the
 # camera. Downloading it now would store a truncated file under its final
@@ -184,9 +207,6 @@ def _trigger_slug(vod_file: Any) -> str:
     browser lists them in (e.g. "Motion Animal Person"). Keeping that order
     (previously this sorted alphabetically) and title-casing each name makes
     an archived filename read the same way as the entry it came from.
-
-    Reads the members off the instance rather than importing the enum, which
-    keeps this testable without reolink_aio installed.
     """
     try:
         names = [flag.name.title() for flag in vod_file.triggers if flag.name]
@@ -276,6 +296,9 @@ class VodArchiver:
         self._api = api
         self._root = root
         self._retention_days = retention_days
+        # Why the pass in progress is being cut short, if it is.
+        self._stop_reason: str | None = None
+        self._unreachable_errors = 0
         self._stream = stream
         self._running = False
 
@@ -303,7 +326,24 @@ class VodArchiver:
         finally:
             self._running = False
 
+    def _register_failure(self, err: Exception, message: str, *args: Any) -> None:
+        """Log a failure, and decide whether going on with the pass makes sense."""
+        if isinstance(err, OSError) and err.errno in DISK_FULL_ERRNOS:
+            self._stop_reason = f"cannot write to {self._root}: {err.strerror}"
+        elif isinstance(err, UNREACHABLE_ERRORS):
+            self._unreachable_errors += 1
+            if self._unreachable_errors >= MAX_UNREACHABLE_ERRORS:
+                self._stop_reason = f"the camera cannot be reached ({err!r})"
+        else:
+            # Unexpected, so worth a stack trace.
+            self._unreachable_errors = 0
+            _LOGGER.error(message, *args, exc_info=err)
+            return
+        _LOGGER.warning(f"{message}: %r", *args, err)
+
     async def _async_sync(self, recent_only: bool) -> None:
+        self._unreachable_errors = 0
+        self._stop_reason = None
         try:
             await self._hass.async_add_executor_job(_prepare_root, self._root)
         except OSError as err:
@@ -338,12 +378,21 @@ class VodArchiver:
         try:
             for channel in self._api.stream_channels:
                 stats.add(await self._async_sync_channel(channel, window_start, now))
+                if self._stop_reason:
+                    break
         except ArchiveRootError as err:
             # The archive vanished mid-pass (disk unmounted, marker deleted):
             # stop instead of recreating it somewhere it does not belong.
             _LOGGER.error("Aborting archive pass for %s: %s", self._root, err)
             return
 
+        if self._stop_reason:
+            _LOGGER.error(
+                "Archive pass cut short, %s. Whatever is missing is retried on the next pass",
+                self._stop_reason,
+            )
+
+        # Also after a pass cut short: on a full disk, pruning is what makes room.
         cutoff = (now - timedelta(days=self._retention_days)).date()
         removed = 0
         if not recent_only:
@@ -390,14 +439,18 @@ class VodArchiver:
                 _, day_files = await self._api.request_vod_files(
                     channel, day_start, day_end, stream=self._stream
                 )
-            except Exception:  # pylint: disable=broad-exception-caught
-                _LOGGER.exception(
+            except Exception as err:  # pylint: disable=broad-exception-caught
+                self._register_failure(
+                    err,
                     "Could not list recordings for %s (channel %s) on %s",
                     camera_name,
                     channel,
                     day_start.date(),
                 )
+                if self._stop_reason:
+                    break
             else:
+                self._unreachable_errors = 0
                 all_files.extend(day_files)
             day_start = datetime.combine(
                 day_start.date() + timedelta(days=1), time.min, tzinfo=day_start.tzinfo
@@ -413,6 +466,8 @@ class VodArchiver:
         stats = _SyncStats()
 
         vod_files = await self._async_list_vod_files(channel, start, now, camera_name)
+        if self._stop_reason:
+            return stats
 
         # Keyed by target path, because a recording that spans midnight is
         # returned by both days' searches (the camera's Search matches any
@@ -463,6 +518,8 @@ class VodArchiver:
                 stats.downloaded += 1
             else:
                 stats.failed += 1
+            if self._stop_reason:
+                break
         return stats
 
     async def _async_download(self, channel: int, vod_file: Any, target: Path) -> bool:
@@ -477,8 +534,8 @@ class VodArchiver:
             await self._hass.async_add_executor_job(_make_parent, self._root, target)
         except ArchiveRootError:
             raise
-        except OSError:
-            _LOGGER.exception("Could not create the folder of %s", target)
+        except OSError as err:
+            self._register_failure(err, "Could not create the folder of %s", target)
             return False
 
         try:
@@ -490,9 +547,10 @@ class VodArchiver:
                     channel=channel,
                     stream=self._stream,
                 )
-        except Exception:  # pylint: disable=broad-exception-caught
-            _LOGGER.exception("Could not start download of %s", vod_file.file_name)
+        except Exception as err:  # pylint: disable=broad-exception-caught
+            self._register_failure(err, "Could not start download of %s", vod_file.file_name)
             return False
+        self._unreachable_errors = 0
 
         try:
             written = await self._async_write(download, part)
@@ -501,8 +559,8 @@ class VodArchiver:
             # unfinished download on the disk until pruning finds it.
             await self._hass.async_add_executor_job(_unlink_quietly, part)
             raise
-        except Exception:  # pylint: disable=broad-exception-caught
-            _LOGGER.exception("Download of %s failed", vod_file.file_name)
+        except Exception as err:  # pylint: disable=broad-exception-caught
+            self._register_failure(err, "Download of %s failed", vod_file.file_name)
             await self._hass.async_add_executor_job(_unlink_quietly, part)
             return False
         finally:
@@ -520,8 +578,8 @@ class VodArchiver:
 
         try:
             await self._hass.async_add_executor_job(part.replace, target)
-        except OSError:
-            _LOGGER.exception("Could not rename %s to its final name", part)
+        except OSError as err:
+            self._register_failure(err, "Could not rename %s to its final name", part)
             await self._hass.async_add_executor_job(_unlink_quietly, part)
             return False
         _LOGGER.debug("Archived %s (%d bytes)", target, written)

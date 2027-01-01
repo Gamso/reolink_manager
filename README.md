@@ -168,6 +168,10 @@ within 60 s, that stalls for 60 s between two chunks, or that takes more than
 3 hours in total is abandoned (its `.part` file deleted) and retried on the
 next pass, so one stuck recording can't block the archive.
 
+A pass is cut short, with one ERROR, when going on is pointless: the camera
+did not answer three times in a row, or the disk is full or read-only.
+Expired recordings are still pruned, and the next pass picks up the rest.
+
 ### What pruning will and won't touch
 
 Retention deletes **archived copies only**. Nothing is ever deleted from the
